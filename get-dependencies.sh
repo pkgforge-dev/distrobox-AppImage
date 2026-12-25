@@ -60,6 +60,7 @@ git clone https://github.com/containers/crun ./crun && (
 	git submodule update --init --recursive
 
 	git apply -p1 ../patches/0003-crun-bind-source-fallback.patch
+	git apply -p1 ../patches/0006-crun-pids-limit-without-cgroups.patch
 	./autogen.sh
 	./configure --disable-static --disable-criu --enable-embedded-blake3
 	make -j"$(nproc)"
