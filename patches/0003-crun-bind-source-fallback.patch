@@ -1,6 +1,8 @@
+diff --git a/src/libcrun/linux.c b/src/libcrun/linux.c
+index d019bfb..ad8bc31 100644
 --- a/src/libcrun/linux.c
 +++ b/src/libcrun/linux.c
-@@ -2850,6 +2850,47 @@
+@@ -3425,6 +3425,47 @@ get_mount_label_how (const char *type, bool is_sysfs_or_proc)
    return LABEL_MOUNT;
  }
  
@@ -45,18 +47,38 @@
 +  return buf;
 +}
 +
- static int
- process_single_mount (libcrun_container_t *container, const char *rootfs,
-                       runtime_spec_schema_defs_mount *mount,
-@@ -2857,6 +2898,7 @@
+ /* The kernel does not let a mount inherited from a more privileged mount
+    namespace lose its ro, nosuid, nodev and noexec flags in a user
+    namespace.  The bind mounts prepared from the host are not subject to
+@@ -3442,7 +3483,17 @@ get_bind_mount_locked_flags (int source_mountfd, const char *source, runtime_spe
+   if (source_mountfd >= 0)
+     ret = fstatfs (source_mountfd, &sfs);
+   else
+-    ret = statfs (source, &sfs);
++    {
++      ret = statfs (source, &sfs);
++      if (UNLIKELY (ret < 0) && errno == ENOENT)
++        {
++          char fallback_buf[PATH_MAX];
++          const char *fallback = get_bind_source_fallback (source, fallback_buf, sizeof (fallback_buf));
++
++          if (fallback)
++            ret = statfs (fallback, &sfs);
++        }
++    }
+   if (UNLIKELY (ret < 0))
+     return 0;
+ 
+@@ -3500,6 +3551,8 @@ process_single_mount (libcrun_container_t *container, const char *rootfs,
                        const char *systemd_cgroup_v1, libcrun_error_t *err)
  {
    const char *target = consume_slashes (mount->destination);
 +  const char *effective_source = mount->source;
++  char bind_source_fallback[PATH_MAX];
    cleanup_close int source_mountfd = -1;
    cleanup_free char *data = NULL;
    char *type;
-@@ -2909,7 +2951,7 @@
+@@ -3599,7 +3652,7 @@ process_single_mount (libcrun_container_t *container, const char *rootfs,
    if (mount->source && (flags & MS_BIND))
      {
        proc_fd_path_t proc_buf;
@@ -65,22 +87,22 @@
  
        if ((extra_flags & OPTION_COPY_SYMLINK) && (extra_flags & (OPTION_SRC_NOFOLLOW | OPTION_DEST_NOFOLLOW)))
          return crun_make_error (err, 0, "`copy-symlink` is mutually exclusive with `src-nofollow` and `dest-nofollow`");
-@@ -2947,18 +2989,42 @@
+@@ -3637,18 +3690,42 @@ process_single_mount (libcrun_container_t *container, const char *rootfs,
        else
          ret = get_file_type (&src_mode, (extra_flags & (OPTION_SRC_NOFOLLOW | OPTION_COPY_SYMLINK)) ? true : false, path);
        if (UNLIKELY (ret < 0))
 -        return crun_make_error (err, errno, "cannot stat `%s`", path);
 +        {
-+          char fallback_buf[PATH_MAX];
 +          const char *fallback = NULL;
 +
 +          if (errno == ENOENT)
-+            fallback = get_bind_source_fallback (path, fallback_buf, sizeof (fallback_buf));
++            fallback = get_bind_source_fallback (path, bind_source_fallback, sizeof (bind_source_fallback));
 +          if (fallback)
 +            {
-+              if (get_file_type (&src_mode, (extra_flags & (OPTION_SRC_NOFOLLOW | OPTION_COPY_SYMLINK)) ? true : false, fallback) >= 0)
++              bool nofollow = (extra_flags & (OPTION_SRC_NOFOLLOW | OPTION_COPY_SYMLINK)) ? true : false;
++
++              if (get_file_type (&src_mode, nofollow, fallback) >= 0)
 +                {
-+                  crun_error_release (err);
 +                  path = fallback;
 +                  effective_source = fallback;
 +                  ret = 0;
@@ -103,15 +125,16 @@
 +          const char *bind_source = effective_source;
            int old_root_fd = get_old_root_fd (get_private_data (container));
  
-           if (old_root_fd >= 0 && mount->source && mount->source[0] == '/')
+-          if (old_root_fd >= 0 && mount->source && mount->source[0] == '/')
++          if (old_root_fd >= 0 && effective_source && effective_source[0] == '/')
              {
                bind_dirfd = old_root_fd;
 -              bind_source = (mount->source[1] == '\0') ? "." : mount->source + 1;
 +              bind_source = (effective_source[1] == '\0') ? "." : effective_source + 1;
              }
            ret = get_bind_mount (bind_dirfd, bind_source, true, true, extra_flags & OPTION_SRC_NOFOLLOW, MS_PRIVATE, err);
-           if (UNLIKELY (ret < 0))
-@@ -3030,7 +3096,7 @@
+           if (UNLIKELY (ret < 0) && crun_error_get_errno (err) == ENOSYS)
+@@ -3727,7 +3804,7 @@ process_single_mount (libcrun_container_t *container, const char *rootfs,
          }
      }
  

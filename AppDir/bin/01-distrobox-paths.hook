@@ -9,21 +9,30 @@ mkdir -p "$DISTROBOX_BIN_DIR"
 cp -f "$APPDIR"/bin/distrobox-init "$APPDIR"/bin/distrobox-export \
 	"$APPDIR"/bin/distrobox-host-exec "$DISTROBOX_BIN_DIR"
 
+# the Go binary resolves its helper scripts from DBX_SCRIPTS_DIR first
+export DBX_SCRIPTS_DIR="$DISTROBOX_BIN_DIR"
+
 # catatonit runs as pid 1 inside the container, which cannot read the mount, so
 # podman needs a real file outside it; the image ships the static binary in bin
 cp -f "$APPDIR"/bin/catatonit "$DISTROBOX_BIN_DIR"/catatonit
 
 # distrobox binds its container helpers from /usr/bin, which only exists for a
-# distrobox installed on the host. Podman and crun (patches 0002 and 0003) both
+# distrobox installed on the host. Podman and crun (patches 0004 and 0003) both
 # read this dir for those three names when /usr/bin has them missing: podman
 # takes the mount options and crun mounts the copy at start. Real files outside
 # the mount on purpose, since crun reads them from inside the container's
 # namespace where the AppImage mount is not reachable
 export CRUN_BIND_SOURCE_FALLBACK_DIR="$DISTROBOX_BIN_DIR"
 
-# a copy of these cannot find podman from a desktop entry, launch the AppImage
+# a copy of these cannot find podman from a desktop entry, launch the AppImage.
+# The generated desktop entries and exported binaries point at these wrappers,
+# so keep them outside $APPDIR, which changes on every update. APPIMAGE is set
+# when the wrapper is run from an AppImage-launched process; desktop entries
+# start without it, so fall back to the path this launch came from.
 for f in distrobox distrobox-enter; do
-	printf '#!/bin/sh\nexec "${APPIMAGE:?}" "${0##*/}" "$@"\n' > "$DISTROBOX_BIN_DIR/$f"
+	_appimage=$(printf '%s' "${APPIMAGE:-}" | sed "s/'/'\\\\''/g")
+	printf '#!/bin/sh\n_appimage=${APPIMAGE:-'\''%s'\''}\nexec "$_appimage" "${0##*/}" "$@"\n' \
+		"$_appimage" > "$DISTROBOX_BIN_DIR/$f"
 	chmod +x "$DISTROBOX_BIN_DIR/$f"
 done
 

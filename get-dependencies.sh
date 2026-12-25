@@ -43,7 +43,9 @@ git clone https://github.com/89luca89/distrobox ./distrobox-src && (
 
 	git apply -p1 ../patches/0001-distrobox-path.patch
 	git apply -p1 ../patches/0002-distrobox-cgroup-kill.patch
-	./install --prefix /usr
+	# 2.0.0 is the Go rewrite; ./install still defaults to the v1 shell
+	# scripts, so build and install the Go binary with make instead.
+	make install PREFIX=/usr VERSION="$DISTROBOX_TAG"
 )
 
 echo "Building crun..."
