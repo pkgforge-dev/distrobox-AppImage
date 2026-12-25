@@ -1,8 +1,8 @@
 diff --git a/pkg/containermanager/providers/podman.go b/pkg/containermanager/providers/podman.go
-index c1caff8..c12a04a 100644
+index c1caff8..467218d 100644
 --- a/pkg/containermanager/providers/podman.go
 +++ b/pkg/containermanager/providers/podman.go
-@@ -643,11 +643,76 @@ func (p *Podman) PullImage(ctx context.Context, imageName string, platform strin
+@@ -643,11 +643,78 @@ func (p *Podman) PullImage(ctx context.Context, imageName string, platform strin
  	return err
  }
  
@@ -35,13 +35,13 @@ index c1caff8..c12a04a 100644
 +// This only kills the init process; processes started via podman exec or
 +// daemonized processes may remain orphaned. See:
 +// https://github.com/89luca89/distrobox/issues/1939
-+func (p *Podman) killIfCgroupUnavailable(ctx context.Context, containerName string, requireRunning bool) bool {
++func (p *Podman) killIfCgroupUnavailable(ctx context.Context, containerName string) error {
 +	inspect, err := p.InspectContainer(ctx, containerName)
 +	if err != nil {
-+		return false
++		return nil
 +	}
-+	if requireRunning && inspect.ContainerStatus != containermanager.RunningStatus {
-+		return false
++	if inspect.ContainerStatus != containermanager.RunningStatus {
++		return nil
 +	}
 +
 +	for _, statusPath := range p.crunStatusPaths(inspect.ContainerID) {
@@ -55,18 +55,20 @@ index c1caff8..c12a04a 100644
 +			continue
 +		}
 +		if status.CgroupPath != "" {
-+			return false
++			return nil
 +		}
 +
-+		_, _ = p.run(ctx, []string{"kill", containerName}, runOptions{})
++		if _, err := p.run(ctx, []string{"kill", containerName}, runOptions{}); err != nil {
++			return fmt.Errorf("failed to kill container without cgroup: %w", err)
++		}
 +		fmt.Fprintln(os.Stderr, "Warning: cgroup is not available for this container.")
 +		fmt.Fprintln(os.Stderr, "Warning: this is common on non-systemd systems (OpenRC/elogind) without cgroup delegation.")
 +		fmt.Fprintln(os.Stderr, "Warning: some child processes may remain running (orphaned).")
 +		fmt.Fprintln(os.Stderr, "Warning: to fix: https://github.com/89luca89/distrobox/issues/1939")
-+		return true
++		return nil
 +	}
 +
-+	return false
++	return nil
 +}
 +
  func (p *Podman) Remove(
@@ -74,30 +76,49 @@ index c1caff8..c12a04a 100644
  	containerName string,
  	options containermanager.RmOptions,
  ) error {
-+	p.killIfCgroupUnavailable(ctx, containerName, true)
++	killErr := p.killIfCgroupUnavailable(ctx, containerName)
 +
  	args := []string{"rm"}
  	if options.Force {
  		args = append(args, "--force")
-@@ -671,11 +736,21 @@ func (p *Podman) Remove(
- }
- 
- func (p *Podman) Stop(ctx context.Context, containerNames []string) error {
-+	killed := false
-+	for _, containerName := range containerNames {
-+		if p.killIfCgroupUnavailable(ctx, containerName, false) {
-+			killed = true
-+		}
-+	}
-+
- 	args := []string{"stop"}
- 	args = append(args, containerNames...)
+@@ -657,6 +724,9 @@ func (p *Podman) Remove(
  
  	_, err := p.run(ctx, args, runOptions{})
  	if err != nil {
-+		if killed {
-+			return nil
++		if killErr != nil {
++			err = errors.Join(killErr, err)
 +		}
- 		return fmt.Errorf("error stopping containers: %w", err)
+ 		return fmt.Errorf("error removing the container: %w", err)
  	}
+ 
+@@ -671,13 +741,25 @@ func (p *Podman) Remove(
+ }
+ 
+ func (p *Podman) Stop(ctx context.Context, containerNames []string) error {
+-	args := []string{"stop"}
+-	args = append(args, containerNames...)
++	var errs []error
+ 
+-	_, err := p.run(ctx, args, runOptions{})
+-	if err != nil {
+-		return fmt.Errorf("error stopping containers: %w", err)
++	for _, containerName := range containerNames {
++		killErr := p.killIfCgroupUnavailable(ctx, containerName)
++		_, stopErr := p.run(ctx, []string{"stop", containerName}, runOptions{})
++		if stopErr == nil {
++			continue
++		}
++
++		if killErr != nil {
++			stopErr = errors.Join(killErr, stopErr)
++		}
++		errs = append(errs, fmt.Errorf("container %s: %w", containerName, stopErr))
+ 	}
++
++	if len(errs) > 0 {
++		return fmt.Errorf("error stopping containers: %w", errors.Join(errs...))
++	}
++
  	return nil
+ }
+ 
